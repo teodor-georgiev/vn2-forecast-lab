@@ -16,6 +16,7 @@ from . import ensemble_sweep as old
 from .hierarchical_research import Hierarchy, scenarios
 from .causal_cost_policy import project_order, causal_rollout
 from .progress import Progress
+from .forecast_cache import ForecastCache, producer_digest
 from .simulator import simulate
 from .verify import independent_simulate
 
@@ -74,7 +75,7 @@ def residual_sigma(actual,pred):
     prior=np.divide(sq.sum(axis=0),count.sum(axis=0),out=np.ones(3),where=count.sum(axis=0)>0)
     return np.maximum(.5,np.sqrt((sq+5*prior)/(count+5)))
 
-def prepare(features,origin,progress,done,total):
+def prepare_components(features,origin,progress,done,total):
     # All uncertainty calibration outcomes end strictly before the outer origin.
     cut=origin-26
     inner=fit_models(features,cut,progress,done,total,"calibration")
@@ -89,9 +90,28 @@ def prepare(features,origin,progress,done,total):
     for t in range(origin,origin+6):
         cb=np.column_stack([np.maximum(baseline.predict(features.feature(t,h)),0.) for h in (1,2,3)])
         inc.append(.5*features.seasonal(t)+.5*cb)
-    prepared={BASELINE:(np.stack(inc),None,None)}
     level=old.mean(features.c[:,:origin])
     bin_multiplier=np.where(level>np.quantile(level,.75),1.1918987771673257,1.1731901672544072)
+    return {"incumbent":np.stack(inc),"actual":actual,"bin_multiplier":bin_multiplier} | {
+        "outer_"+k:v for k,v in components.items()} | {"inner_"+k:v for k,v in inner_fc.items()}
+
+COMPONENT_KEYS=("seasonal","lgb_default","cb_default","lgb_mean","cb_mean")
+
+def prepare(features,origin,progress,done,total,forecast_cache=None):
+    if forecast_cache is None:
+        arrays=prepare_components(features,origin,progress,done,total)
+    else:
+        n=features.n
+        schema={"incumbent":((6,n,3),False),"actual":((24,n,3),True),
+                "bin_multiplier":((n,),False)}
+        schema.update({"outer_"+k:((6,n,3),False) for k in COMPONENT_KEYS})
+        schema.update({"inner_"+k:((24,n,3),False) for k in COMPONENT_KEYS})
+        arrays=forecast_cache.get(origin,schema,lambda:prepare_components(features,origin,progress,done,total))
+    components={k:arrays["outer_"+k] for k in COMPONENT_KEYS}
+    inner_fc={k:arrays["inner_"+k] for k in COMPONENT_KEYS}
+    actual=arrays["actual"]
+    bin_multiplier=arrays["bin_multiplier"]
+    prepared={BASELINE:(arrays["incumbent"],None,None)}
     cache={}
     for s in SPECS[1:]:
         family,share,seasonal,alpha,mult,horizon=s
@@ -126,20 +146,24 @@ def evaluate(prepared,y,c,o,specs,progress,done,total):
                             best_fold_cost=min(r["cost"] for r in out.values()))
     return out
 
-def run(out_dir):
+def run(out_dir, forecast_cache=None, cache_only=False):
     out=Path(out_dir)
+    if cache_only and forecast_cache is None:
+        raise ValueError('--cache-only requires --forecast-cache')
     with Progress(out/"progress.json") as p:
         ds=old.load_dataset()
         _,anchor=old.run_organizer_benchmark(ds)
         assert abs(anchor.scored_cost-4334)<1e-6
         y=np.hstack([ds.history,ds.game_sales]);c,woy,_=old.full_panel(ds)
         features=Hierarchy(c,woy,ds)
+        from .hierarchical_research import pool_mean
+        cache=ForecastCache(forecast_cache,'opus',producer_digest(old.Forecasts,old.mean,Hierarchy,pool_mean,fit_models,component_forecasts,prepare_components,extra=COMPONENT_KEYS),features,ds,required=cache_only) if forecast_cache is not None else None
         origins=tuple(old.TRAIN_ORIGINS)
         holdout=tuple(old.HOLDOUT)
         total=len(origins)+len(holdout)+1
         scores={s:[] for s in SPECS}
         for i,o in enumerate(origins):
-            prepared=prepare(features,o,p,i,total)
+            prepared=prepare(features,o,p,i,total,cache)
             row=evaluate(prepared,y,c,o,SPECS,p,i,total)
             for s in SPECS: scores[s].append(row[s])
         def record(s):
@@ -152,7 +176,7 @@ def run(out_dir):
         validation={s:[] for s in selected}
         for i,o in enumerate(holdout):
             done=len(origins)+i
-            prepared=prepare(features,o,p,done,total)
+            prepared=prepare(features,o,p,done,total,cache)
             row=evaluate(prepared,y,c,o,selected,p,done,total)
             for s in selected: validation[s].append(row[s])
         # Test both demand and stock-availability perturbations against every
@@ -165,7 +189,7 @@ def run(out_dir):
             for h in (1,2,3):
                 np.testing.assert_array_equal(features.feature(t,h),changed.feature(t,h))
                 np.testing.assert_array_equal(features.rich(t,h).to_numpy(),changed.rich(t,h).to_numpy())
-        prepared=prepare(features,157,p,total-1,total)
+        prepared=prepare(features,157,p,total-1,total,cache)
         demand=ds.game_sales.T
         opening=[ds.on_hand0,ds.pipe_w1,ds.pipe_w2]
         results=[]
@@ -186,6 +210,7 @@ def run(out_dir):
         report={"validity":"retrospective; historical holdout excluded from this sweep only",
                 "implementation":"Opus-inspired diverse direct ensemble, strict two-week projection",
                 "candidates":len(SPECS),"results":results}
+        if cache is not None: report["forecast_cache"]=cache.summary()
         (out/"report.json").write_text(json.dumps(report,indent=2))
         p.update("replay",len(selected),len(selected),completed_folds=total,total_folds=total,results=results)
         print("VN2_CAUSAL_OPUS_REPORT "+json.dumps(report),flush=True)
@@ -194,4 +219,7 @@ def run(out_dir):
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--out-dir",required=True)
-    run(parser.parse_args().out_dir)
+    parser.add_argument("--forecast-cache")
+    parser.add_argument("--cache-only",action="store_true")
+    args=parser.parse_args()
+    run(args.out_dir,args.forecast_cache,args.cache_only)
