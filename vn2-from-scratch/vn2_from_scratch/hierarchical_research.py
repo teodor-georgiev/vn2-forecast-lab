@@ -126,6 +126,16 @@ class Hierarchy(old.Forecasts):
     def predict_point(self,m,t):
         return np.column_stack([np.maximum(m.predict(self.rich(t,h)),0.) for h in (1,2,3)])
 
+    def point_batch(self,origins):
+        """One shared frame, ordered by origin, horizon, then series."""
+        return pd.concat([self.rich(t,h) for t in origins for h in (1,2,3)],ignore_index=True)
+
+    def predict_point_batch(self,m,batch):
+        """Same predictions as repeated predict_point, with bounded CPU threads."""
+        kwargs={"thread_count":m.get_param("thread_count") or 4} if isinstance(m,CatBoostRegressor) else {}
+        values=np.maximum(m.predict(batch,**kwargs),0.)
+        return values.reshape(-1,3,self.n).transpose(0,2,1)
+
     def prepare_all(self,o,progress,done,total):
         baseline=super().fit(o,progress,done+1,done,total)
         # Calibrate on an inner 8-week slice excluded from the calibration fit.

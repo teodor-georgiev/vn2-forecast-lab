@@ -48,6 +48,7 @@ class Forecasts:
         self.n=len(c)
         self.seasons={}
         self.features={}
+        self.feature_bases={}
         self.seasonals={}
 
     def season(self,t):
@@ -70,13 +71,15 @@ class Forecasts:
     def feature(self,t,h):
         key=(t,h)
         if key not in self.features:
-            x=[]
-            for w in (4,8,13,26,52):
-                b=self.c[:,max(0,t-w):t]
-                x.extend([mean(b),np.nan_to_num(np.nanstd(b,axis=1)),np.isfinite(b).mean(axis=1),mean(np.where(np.isfinite(b),b==0,np.nan))])
-            for lag in (1,2,3,4,13,26,52):
-                x.append(np.nan_to_num(self.c[:,t-lag],nan=-1.) if t>=lag else np.full(self.n,-1.))
-            x.extend([self.seasonal(t)[:,h-1],np.full(self.n,h),np.full(self.n,np.sin(2*np.pi*self.woy[t+h-1]/52)),np.full(self.n,np.cos(2*np.pi*self.woy[t+h-1]/52))])
+            if t not in self.feature_bases:
+                x=[]
+                for w in (4,8,13,26,52):
+                    b=self.c[:,max(0,t-w):t]
+                    x.extend([mean(b),np.nan_to_num(np.nanstd(b,axis=1)),np.isfinite(b).mean(axis=1),mean(np.where(np.isfinite(b),b==0,np.nan))])
+                for lag in (1,2,3,4,13,26,52):
+                    x.append(np.nan_to_num(self.c[:,t-lag],nan=-1.) if t>=lag else np.full(self.n,-1.))
+                self.feature_bases[t]=np.column_stack(x).astype(np.float32)
+            x=[self.feature_bases[t],self.seasonal(t)[:,h-1],np.full(self.n,h),np.full(self.n,np.sin(2*np.pi*self.woy[t+h-1]/52)),np.full(self.n,np.cos(2*np.pi*self.woy[t+h-1]/52))]
             self.features[key]=np.column_stack(x).astype(np.float32)
         return self.features[key]
 

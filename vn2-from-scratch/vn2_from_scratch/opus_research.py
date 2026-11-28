@@ -53,15 +53,14 @@ def fit_models(features,origin,progress,done,total,tag):
     return models
 
 def component_forecasts(features,models,origins):
-    outputs={k:[] for k in ("seasonal","lgb_default","cb_default","lgb_mean","cb_mean")}
-    for t in origins:
-        p={k:features.predict_point(m,t) for k,m in models.items()}
-        outputs["seasonal"].append(features.seasonal(t))
-        outputs["lgb_default"].append(p["lgb_default"])
-        outputs["cb_default"].append(p["cb_default"])
-        outputs["lgb_mean"].append(np.mean([v for k,v in p.items() if k.startswith("lgb")],axis=0))
-        outputs["cb_mean"].append(np.mean([v for k,v in p.items() if k.startswith("cb")],axis=0))
-    return {k:np.stack(v) for k,v in outputs.items()}
+    origins=tuple(origins)
+    batch=features.point_batch(origins)
+    p={k:features.predict_point_batch(m,batch) for k,m in models.items()}
+    return {"seasonal":np.stack([features.seasonal(t) for t in origins]),
+            "lgb_default":p["lgb_default"],"cb_default":p["cb_default"],
+            "lgb_mean":np.mean([v for k,v in p.items() if k.startswith("lgb")],axis=0),
+            "cb_mean":np.mean([v for k,v in p.items() if k.startswith("cb")],axis=0)}
+
 
 def blend(c,family,share,seasonal):
     suffix="default" if family=="pair" else "mean"
