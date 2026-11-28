@@ -13,6 +13,7 @@ from catboost import CatBoostRegressor
 from lightgbm import LGBMRegressor
 from . import ensemble_sweep as old
 from .progress import Progress
+from .forecast_cache import ForecastCache, producer_digest
 from .simulator import simulate
 from .verify import independent_simulate
 
@@ -168,6 +169,20 @@ class Hierarchy(old.Forecasts):
             qs.append(monotone_quantiles(quant.predict(self.rich(t,3))))
         return {k:np.stack(v) for k,v in points.items()},np.stack(qs),factors.tolist()
 
+POINT_KEYS=("seasonal","incumbent","hierarchy","lightgbm","ensemble","calibrated")
+
+def cached_prepare(model,ds,o,p,done,total,cache):
+    if cache is None:
+        return model.prepare_all(o,p,done,total)
+    shape=(6,model.n,3)
+    schema={k:(shape,False) for k in POINT_KEYS}
+    schema.update(qs=(shape,False),factors=((6,),False))
+    def build():
+        points,qs,factors=model.prepare_all(o,p,done,total)
+        return points | {"qs":qs,"factors":np.asarray(factors,float)}
+    arrays=cache.get(o,schema,build)
+    return {k:arrays[k] for k in POINT_KEYS},arrays["qs"],arrays["factors"].tolist()
+
 def target(points,qs,spec):
     m,c,b,mix=spec
     if m=="quantile":
@@ -216,19 +231,22 @@ def aggregate(rows):
         out[m]={"wape":float(ae/den),"bias":float(bias/den)}
     return out
 
-def run(out_dir):
+def run(out_dir, forecast_cache=None, cache_only=False):
     warnings.filterwarnings("ignore",category=RuntimeWarning)
     out=Path(out_dir)
+    if cache_only and forecast_cache is None:
+        raise ValueError('--cache-only requires --forecast-cache')
     with Progress(out/"progress.json") as p:
         ds=old.load_dataset()
         _,anchor=old.run_organizer_benchmark(ds)
         assert abs(anchor.scored_cost-4334)<1e-6
         y=np.hstack([ds.history,ds.game_sales]);c,woy,_=old.full_panel(ds)
         model=Hierarchy(c,woy,ds)
+        cache=ForecastCache(forecast_cache,'hierarchy',producer_digest(old.Forecasts,old.mean,Hierarchy,pool_mean,calibration,monotone_quantiles,extra=ALPHAS),model,ds,required=cache_only) if forecast_cache is not None else None
         scores={s:[] for s in SPECS}; fstats={"cv":[],"holdout":[],"replay":[]}
         total=len(old.TRAIN_ORIGINS)+len(old.HOLDOUT)+1
         for i,o in enumerate(old.TRAIN_ORIGINS):
-            points,qs,factors=model.prepare_all(o,p,i,total)
+            points,qs,factors=cached_prepare(model,ds,o,p,i,total,cache)
             fstats["cv"].append(forecast_stats(points,c,o))
             row=evaluate(points,qs,y,c,o,SPECS,p,i,total)
             for s in SPECS: scores[s].append(row[s])
@@ -244,11 +262,11 @@ def run(out_dir):
         validation={s:[] for s in selected}
         for i,o in enumerate(old.HOLDOUT):
             done=len(old.TRAIN_ORIGINS)+i
-            points,qs,factors=model.prepare_all(o,p,done,total)
+            points,qs,factors=cached_prepare(model,ds,o,p,done,total,cache)
             fstats["holdout"].append(forecast_stats(points,c,o))
             row=evaluate(points,qs,y,c,o,selected,p,done,total)
             for s in selected: validation[s].append(row[s])
-        points,qs,factors=model.prepare_all(157,p,total-1,total)
+        points,qs,factors=cached_prepare(model,ds,157,p,total-1,total,cache)
         fstats["replay"].append(forecast_stats(points,c,157))
         results=[]
         for i,s in enumerate(selected):
@@ -264,6 +282,7 @@ def run(out_dir):
         report={"validity":"retrospective; historical holdout excluded from this sweep only",
             "candidates":len(SPECS),"forecast_metrics":{g:aggregate(v) for g,v in fstats.items()},
             "replay_calibration_factors":factors,"results":results}
+        if cache is not None: report["forecast_cache"]=cache.summary()
         (out/"report.json").write_text(json.dumps(report,indent=2))
         p.update("replay",len(selected),len(selected),completed_folds=total,total_folds=total,results=results)
         print("VN2_HIERARCHY_REPORT "+json.dumps(report),flush=True)
@@ -272,4 +291,7 @@ def run(out_dir):
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--out-dir",required=True)
-    run(parser.parse_args().out_dir)
+    parser.add_argument("--forecast-cache")
+    parser.add_argument("--cache-only",action="store_true")
+    args=parser.parse_args()
+    run(args.out_dir,args.forecast_cache,args.cache_only)

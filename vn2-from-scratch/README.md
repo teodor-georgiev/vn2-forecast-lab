@@ -195,3 +195,7 @@ Input CSVs are SHA-256 verified against `data/SHA256SUMS.txt` on every load.
 
 Citation: Vandeput, Nicolas. "VN2 Inventory Planning Challenge."
 DataSource.ai. https://www.datasource.ai/en/home/data-science-competitions-for-startups/vn2-inventory-planning-challenge/description
+
+## Persistent causal forecast cache
+
+Run a cold benchmark with `python -m vn2_from_scratch.hierarchical_research --out-dir reports/cold --forecast-cache artifacts/forecasts` (or use `opus_research`). Then run a policy-only repeat with a **new output directory** and the same cache: `python -m vn2_from_scratch.hierarchical_research --out-dir reports/warm --forecast-cache artifacts/forecasts --cache-only`. Cache-only fails closed if any required forecast is absent or invalid; it never silently retrains. The report records hits, misses and cache timing. Numeric NPZ entries are atomic, checksummed and keyed by forecast producer code, library versions, series order, hierarchy and fold-specific observed history. CV, historical holdout and replay entries are separate; the runners still freeze selection before reading holdout/replay. The Opus cache stores reusable component forecasts and pre-origin residual calibration inputs, not policy-specific order targets. Retain the original source/data/environment for comparisons, and do not tune using replay results. Existing earlier benchmark artifacts do not contain these forecasts and require one cold generation.
