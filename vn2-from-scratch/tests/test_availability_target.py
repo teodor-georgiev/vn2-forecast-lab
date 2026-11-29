@@ -25,3 +25,9 @@ def test_selection_only_uses_given_folds():
     assert choose(scores[:3])==0
     assert choose(scores)==1
     assert len(SPECS)==165
+
+def test_fast_anchors_are_frozen_opus_only():
+    from vn2_from_scratch.availability_target import FROZEN_ANCHORS,FROZEN_FORWARD
+    assert len(FROZEN_ANCHORS)==3 and all(a[0]=="causal-opus" for a in FROZEN_ANCHORS)
+    assert FROZEN_FORWARD==(1,1,2,0,0)
+    assert len(set(FROZEN_FORWARD))==3
