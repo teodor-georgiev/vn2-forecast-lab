@@ -76,10 +76,11 @@ def forward_select(cost,specs):
             "static_forward_costs":static_costs,"static_forward_mean":float(np.mean(static_costs)),
             "selected":select(cost,specs,chosen["penalty"],static=not use_weekly)}
 
-def ledger(q,demand,opening):
+def ledger(q,demand,opening,sku_path=None):
     arrivals=arrival_schedule(q,opening[1],opening[2])
     oh=np.array(opening[0],float,copy=True)
     rows=[]
+    sku=[]
     for t in range(8):
         avail=oh+arrivals[t]
         lost=np.maximum(0,demand[t]-avail)
@@ -90,7 +91,10 @@ def ledger(q,demand,opening):
                      "lost_units":float(lost.sum()),"holding_cost":float(HOLDING_COST*end.sum()),
                      "shortage_cost":float(SHORTAGE_COST*lost.sum()),
                      "fill":float(1-lost.sum()/demand[t].sum()) if demand[t].sum() else 1.})
+        sku.append(np.stack([oh,arrivals[t],q[t] if t<6 else np.zeros_like(oh),demand[t],end,lost,HOLDING_COST*end,SHORTAGE_COST*lost]))
         oh=end
+    if sku_path is not None:
+        np.savez_compressed(sku_path,values=np.stack(sku),columns=np.array(["opening","arrivals","orders","demand","ending","lost_units","holding_cost","shortage_cost"]))
     return rows
 
 def run(root,out):
@@ -117,6 +121,8 @@ def run(root,out):
             target,fc=ts[a]
             rows.append(score_scenarios(scale_target(target,s),demand,opening,fc))
         return rows
+    assert all(b-a>=8 for a,b in zip(old.TRAIN_ORIGINS,old.TRAIN_ORIGINS[1:]))
+    assert old.TRAIN_ORIGINS[-1]+8<=old.HOLDOUT[0]
     cv=[]; fills=[]
     for i,origin in enumerate(old.TRAIN_ORIGINS):
         rows=fold(origin,range(len(specs)))
@@ -151,7 +157,7 @@ def run(root,out):
             np.testing.assert_array_equal(orders_for(target,fc,changed,opening)[:t+1],q[:t+1])
         r=simulate(q,demand,*opening)
         assert abs(independent_simulate(q,demand,*opening)[3]-r.scored_cost)<1e-6
-        weekly=ledger(q,demand,opening)
+        weekly=ledger(q,demand,opening,out/f"{name}_sku_weeks.npz")
         assert abs(sum(w["holding_cost"]+w["shortage_cost"] for w in weekly[2:])-r.scored_cost)<1e-6
         assert np.allclose(r.weekly_total[:2],[380.6,533.2])
         result.append({"name":name,"anchor":a,"schedule":s,"cv_cost":float(cv[:,j].mean()),
