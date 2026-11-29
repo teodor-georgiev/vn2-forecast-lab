@@ -184,13 +184,11 @@ def freeze(cost,fill,specs,lane):
     avg=cost.mean(axis=0)
     robust=avg+.45*cost.std(axis=0)+.15*(cost.max(axis=0)-avg)
     fills=fill.mean(axis=0)
-    rank=np.argsort(robust,kind="stable")
+    rank=np.argsort(avg,kind="stable")
     controls=([("h_anchor",*h.BASELINE)] if lane=="hierarchy" else
               [("o_anchor",*op.BASELINE),("o_anchor",*op.PUBLISHED_OPUS)])
-    ids=[specs.index(s) for s in controls]+[int(rank[0]),int(np.argmax(fills))]
+    ids=[specs.index(s) for s in controls]+[int(rank[0])]
     feasible=rank[fills[rank]>=.95]
-    if len(feasible):
-        ids.append(int(feasible[0]))
     return list(dict.fromkeys(ids)),robust,fills,int(len(feasible))
 
 
@@ -242,13 +240,14 @@ def run(lane,root,out,budget=BUDGET,advanced=False):
             # Include each family\'s CV winner; no holdout/replay selection.
             for family in ('ss','adaptive','mpc','dp','rl'):
                 group=[j for j,spec in enumerate(specs) if spec[0]==family]
-                ids.append(min(group,key=lambda j:robust[j]))
+                ids.append(min(group,key=lambda j:float(cost[:,j].mean())))
             ids=list(dict.fromkeys(ids))
         def record(j):
             return {"id":j,"spec":list(specs[j]),"cv_robust":float(robust[j]),
                     "cv_cost":float(cost[:,j].mean()),"cv_fill":float(fills[j]),
                     "fold_costs":cost[:,j].tolist(),"fold_fills":fill[:,j].tolist()}
         frozen={"candidate_sha256":spec_hash,"selected_on":"eight CV folds only",
+                "objective":"mean official cost only",
                 "selected":[record(j) for j in ids],"cv_95pct_feasible":feasible}
         (out/"frozen_selection.json").write_text(json.dumps(frozen,indent=2))
         np.savez_compressed(out/"cv_scores.npz",specs=np.asarray(spec_json),
