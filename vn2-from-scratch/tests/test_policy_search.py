@@ -25,7 +25,7 @@ def test_freeze_requires_all_cv_folds():
     cost[:,7]=10
     fill[:,8]=.96
     ids,_,_,feasible=s.freeze(cost,fill,specs,"hierarchy")
-    assert 7 in ids and 8 in ids and feasible==1
+    assert 7 in ids and 8 not in ids and feasible==1
 
 
 def test_hierarchy_control_target_matches_existing():
@@ -62,3 +62,16 @@ def test_opus_published_target_and_replay_match_existing():
 def test_missing_cache_cannot_fit():
     with pytest.raises(AssertionError):
         s.forbidden_fit()
+
+def test_freeze_prefers_mean_cost_not_variability_penalty():
+    specs=s.candidates("hierarchy",100)
+    cost=np.full((len(old.TRAIN_ORIGINS),100),100.)
+    fill=np.full_like(cost,.8)
+    cost[:,7]=10
+    cost[:,8]=0
+    cost[-1,8]=60
+    fill[:,9]=.99
+    ids,robust,_,feasible=s.freeze(cost,fill,specs,"hierarchy")
+    assert robust[7]<robust[8]
+    assert 8 in ids and 7 not in ids and 9 not in ids
+    assert feasible==1
