@@ -126,8 +126,8 @@ def run(root,out,population=96,generations=30):
             return float(np.mean(fold_costs[-1]))
         best=optimize(objective,population,generations)
         x=best["parameters"]
-        winner=int(np.argmin(np.mean(fold_costs,axis=1)))
-        np.testing.assert_array_equal(x,trials[winner])
+        winner=next(i for i,v in enumerate(trials) if np.array_equal(x,v))
+        assert abs(best["cost"]-float(np.min(np.mean(fold_costs,axis=1))))<1e-8
         records=[{"name":"evolved","parameters":dict(zip(PARAMETERS,x.tolist())),
                   "cv_cost":best["cost"],"cv_fill":float(np.mean(fold_fills[winner])),
                   "fold_costs":fold_costs[winner]}]
