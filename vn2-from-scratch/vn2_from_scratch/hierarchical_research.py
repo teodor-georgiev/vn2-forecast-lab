@@ -13,6 +13,7 @@ from catboost import CatBoostRegressor
 from lightgbm import LGBMRegressor
 from . import ensemble_sweep as old
 from .progress import Progress
+from .batch_policy import scenario_arrays, score_scenarios
 from .forecast_cache import ForecastCache, producer_digest
 from .simulator import simulate
 from .verify import independent_simulate
@@ -211,14 +212,12 @@ def scenarios(y,c,o):
             yield y[:,o:o+8].T*(1+stress),opening
 
 def evaluate(points,qs,y,c,o,specs,p,done,total):
-    ss=list(scenarios(y,c,o))
+    demand,opening=scenario_arrays(list(scenarios(y,c,o)))
     result={}
     p.update("policy_sweep",0,len(specs),origin=o,completed_folds=done,total_folds=total)
     for i,sp in enumerate(specs):
         tg=target(points,qs,sp)
-        runs=[old.rollout(tg,d,opening)[0] for d,opening in ss]
-        result[sp]={"cost":float(np.mean([r.scored_cost for r in runs])),
-                    "fill":float(np.mean([r.fill_rate_scored for r in runs]))}
+        result[sp]=score_scenarios(tg,demand,opening)
         if (i+1)%10==0 or i+1==len(specs):
             p.update("policy_sweep",i+1,len(specs),origin=o,completed_folds=done,total_folds=total,
                 best_fold_cost=min(r["cost"] for r in result.values()))

@@ -16,6 +16,7 @@ from . import ensemble_sweep as old
 from .hierarchical_research import Hierarchy, scenarios
 from .causal_cost_policy import project_order, causal_rollout
 from .progress import Progress
+from .batch_policy import scenario_arrays, score_scenarios
 from .forecast_cache import ForecastCache, producer_digest
 from .simulator import simulate
 from .verify import independent_simulate
@@ -136,11 +137,18 @@ def orders_for(demand,opening,prepared,spec):
     return causal_rollout(demand,opening,decide)
 
 def evaluate(prepared,y,c,o,specs,progress,done,total):
-    ss=list(scenarios(y,c,o));out={}
+    demand,opening=scenario_arrays(list(scenarios(y,c,o)));out={}
     for i,s in enumerate(specs):
-        runs=[simulate(orders_for(d,opening,prepared,s),d,*opening) for d,opening in ss]
-        out[s]={"cost":float(np.mean([r.scored_cost for r in runs])),
-                "fill":float(np.mean([r.fill_rate_scored for r in runs]))}
+        fc,sigma,mult=prepared[s]
+        if s==BASELINE:
+            lead=fc.sum(axis=2)
+            out[s]=score_scenarios(1.1*lead+.3*np.sqrt(lead),demand,opening)
+        else:
+            _,_,_,alpha,_,_=s
+            z=NormalDist().inv_cdf(alpha)
+            fc=np.maximum(np.asarray(fc,float),0)
+            tg=np.maximum(0,mult*(fc[:,:,2]+z*np.maximum(sigma,0)))
+            out[s]=score_scenarios(tg,demand,opening,fc)
         if (i+1)%10==0 or i+1==len(specs):
             progress.update("policy_sweep",i+1,len(specs),origin=o,completed_folds=done,total_folds=total,
                             best_fold_cost=min(r["cost"] for r in out.values()))
