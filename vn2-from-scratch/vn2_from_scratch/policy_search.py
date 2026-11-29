@@ -194,10 +194,17 @@ def freeze(cost,fill,specs,lane):
     return list(dict.fromkeys(ids)),robust,fills,int(len(feasible))
 
 
-def run(lane,root,out,budget=BUDGET):
+def run(lane,root,out,budget=BUDGET,advanced=False):
     out=Path(out)
     out.mkdir(parents=True,exist_ok=False)
-    specs=candidates(lane,budget)
+    if advanced:
+        from .advanced_policy import candidates as advanced_candidates, AdvancedFoldPolicy
+        specs=advanced_candidates(lane)
+        budget=len(specs)
+        factory=AdvancedFoldPolicy
+    else:
+        specs=candidates(lane,budget)
+        factory=FoldPolicy
     spec_json=[json.dumps(s,separators=(",",":")) for s in specs]
     spec_hash=hashlib.sha256("\n".join(spec_json).encode()).hexdigest()
     ds=old.load_dataset()
@@ -216,7 +223,7 @@ def run(lane,root,out,budget=BUDGET):
         for i,origin in enumerate(origins):
             start=time.monotonic()
             arrays=load_fold(lane,cache,model,ds,origin)
-            policy=FoldPolicy(lane,arrays,model,origin)
+            policy=factory(lane,arrays,model,origin)
             demand,opening=scenario_arrays(list(h.scenarios(y,c,origin)))
             best=float("inf")
             for j,spec in enumerate(specs):
@@ -231,6 +238,12 @@ def run(lane,root,out,budget=BUDGET):
                         print("VN2_POLICY_PROGRESS "+json.dumps(p.data),flush=True)
             timings.append(time.monotonic()-start)
         ids,robust,fills,feasible=freeze(cost,fill,specs,lane)
+        if advanced:
+            # Include each family\'s CV winner; no holdout/replay selection.
+            for family in ('ss','adaptive','mpc','dp','rl'):
+                group=[j for j,spec in enumerate(specs) if spec[0]==family]
+                ids.append(min(group,key=lambda j:robust[j]))
+            ids=list(dict.fromkeys(ids))
         def record(j):
             return {"id":j,"spec":list(specs[j]),"cv_robust":float(robust[j]),
                     "cv_cost":float(cost[:,j].mean()),"cv_fill":float(fills[j]),
@@ -243,11 +256,11 @@ def run(lane,root,out,budget=BUDGET):
         # No holdout or replay cache entry is read before selection is frozen.
         hold={j:[] for j in ids}
         for origin in old.HOLDOUT:
-            policy=FoldPolicy(lane,load_fold(lane,cache,model,ds,origin),model,origin)
+            policy=factory(lane,load_fold(lane,cache,model,ds,origin),model,origin)
             demand,opening=scenario_arrays(list(h.scenarios(y,c,origin)))
             for j in ids:
                 hold[j].append(policy.score(specs[j],demand,opening))
-        policy=FoldPolicy(lane,load_fold(lane,cache,model,ds,157),model,157)
+        policy=factory(lane,load_fold(lane,cache,model,ds,157),model,157)
         demand=ds.game_sales.T
         opening=[ds.on_hand0,ds.pipe_w1,ds.pipe_w2]
         results=[]
@@ -270,7 +283,7 @@ def run(lane,root,out,budget=BUDGET):
             assert abs(results[1]["replay_cost"]-3670)<1e-6
         stats=cache.summary()
         assert stats["hits"]==11 and stats["misses"]==0 and stats["required"]
-        report={"lane":lane,"validity":"retrospective; historical windows previously exposed to earlier research",
+        report={"lane":lane,"advanced":advanced,"validity":"retrospective; historical windows previously exposed to earlier research",
                 "candidates":budget,"cv_evaluations":total,"scenario_evaluations":total*9,
                 "candidate_sha256":spec_hash,"cv_95pct_feasible":feasible,
                 "cache":stats,"cv_fold_seconds":timings,"cv_seconds":sum(timings),
@@ -287,5 +300,6 @@ if __name__=="__main__":
     parser.add_argument("--forecast-cache",required=True)
     parser.add_argument("--out-dir",required=True)
     parser.add_argument("--budget",type=int,default=BUDGET)
+    parser.add_argument("--advanced",action="store_true")
     args=parser.parse_args()
-    run(args.lane,args.forecast_cache,args.out_dir,args.budget)
+    run(args.lane,args.forecast_cache,args.out_dir,args.budget,args.advanced)
