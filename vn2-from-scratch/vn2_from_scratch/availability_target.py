@@ -37,17 +37,27 @@ def choose(scores,allowed=None):
         avg=np.where(allowed,avg,np.inf)
     return int(np.argmin(avg))
 
-def run(root,prior,out):
+FROZEN_ANCHORS=(
+    ("causal-opus",("project","diverse",.3,.4,.55,1.22,2,.875,1.05)),
+    ("causal-opus",("project","diverse",.2,.6,.6,.92,1,.95,1.2)),
+    ("causal-opus",("project","diverse",.1,.5,.55,1.1,1,1.25,1.125)),
+)
+FROZEN_FORWARD=(1,1,2,0,0)
+
+def run(root,prior,out,fast=False):
     started=time.monotonic()
     out=Path(out);out.mkdir(parents=True,exist_ok=False)
     ds=old.load_dataset()
     _,r=old.run_organizer_benchmark(ds); assert abs(r.scored_cost-4334)<1e-6
     y=np.hstack([ds.history,ds.game_sales]);c,woy,_=old.full_panel(ds)
     model=h.Hierarchy(c,woy,ds)
-    lanes=sku.LANES
+    lanes=("causal-opus",) if fast else sku.LANES
     caches={lane:base.cache_for(lane,root,model,ds) for lane in lanes}
-    prior_rows={lane:sku.prior_winners(Path(prior)/lane/"cv_scores.npz",lane) for lane in lanes}
-    anchors=list(dict.fromkeys((lane,sp) for lane in lanes for sp in base.candidates(lane,512)+[x[0] for x in prior_rows[lane]]))
+    if fast:
+        anchors=list(FROZEN_ANCHORS)
+    else:
+        prior_rows={lane:sku.prior_winners(Path(prior)/lane/"cv_scores.npz",lane) for lane in lanes}
+        anchors=list(dict.fromkeys((lane,sp) for lane in lanes for sp in base.candidates(lane,512)+[x[0] for x in prior_rows[lane]]))
     def prepare(o):
         ps={lane:base.FoldPolicy(lane,base.load_fold(lane,caches[lane],model,ds,o),model,o) for lane in lanes}
         d,opening=scenario_arrays(list(h.scenarios(y,c,o)))
@@ -61,10 +71,13 @@ def run(root,prior,out):
         return float(nominal.sum()),float(stress.sum())
     folds=[prepare(o) for o in old.TRAIN_ORIGINS]
     original=np.array([[cost(p,j,BASE)[0] for j in range(len(anchors))] for p in folds])
-    winner=int(original.mean(axis=0).argmin())
+    winner=0 if fast else int(original.mean(axis=0).argmin())
     assert abs(original[:,winner].mean()-4409.829116905606)<1e-6,"exact global champion drift"
     # Nested anchors are selected on earlier folds only, not the full CV champion.
-    forward_anchors=[int(original[:i].mean(axis=0).argmin()) for i in range(3,8)]
+    forward_anchors=list(FROZEN_FORWARD) if fast else [int(original[:i].mean(axis=0).argmin()) for i in range(3,8)]
+    if fast:
+        np.testing.assert_allclose([original[i,j] for i,j in zip(range(3,8),forward_anchors)],
+            [4425.9171058549855,4505.5181977335815,3828.3122603250945,3734.182258986705,3735.338281313174],atol=1e-8,rtol=0)
     ids=list(dict.fromkeys([winner,*forward_anchors]))
     tables={j:np.array([[cost(p,j,s) for s in SPECS] for p in folds]) for j in ids}
     families={"fixed":np.array([s==BASE for s in SPECS]),"global":np.array([s[1]==0 and s[2]==1 for s in SPECS]),"adaptive":np.ones(len(SPECS),bool)}
@@ -105,6 +118,7 @@ def run(root,prior,out):
     stats={lane:cache.summary() for lane,cache in caches.items()}
     assert all(s["hits"]==11 and s["misses"]==0 and s["required"] for s in stats.values())
     report=selection|{"validity":"retrospective; historical windows previously exposed, nested forward selection uses only earlier folds","results":result,"cache":stats,
+                      "mode":"frozen_anchor_repeat" if fast else "full_anchor_search",
                       "cv_evaluations":8*(len(anchors)+len(ids)*len(SPECS)),"elapsed_seconds":time.monotonic()-started}
     (out/"report.json").write_text(json.dumps(report,indent=2))
     print("VN2_AVAIL_TARGET_REPORT "+json.dumps(report),flush=True)
@@ -113,7 +127,10 @@ def run(root,prior,out):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--forecast-cache",required=True)
-    p.add_argument("--prior-cv",required=True)
+    p.add_argument("--prior-cv")
+    p.add_argument("--fast",action="store_true")
     p.add_argument("--out-dir",required=True)
     a=p.parse_args()
-    run(a.forecast_cache,a.prior_cv,a.out_dir)
+    if not a.fast and not a.prior_cv:
+        p.error("--prior-cv required for full search")
+    run(a.forecast_cache,a.prior_cv,a.out_dir,fast=a.fast)
