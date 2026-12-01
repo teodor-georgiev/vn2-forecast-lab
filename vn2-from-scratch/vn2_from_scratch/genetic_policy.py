@@ -204,6 +204,7 @@ SEEDS=("anchor","need83","need95",("mul","0.5",("add","anchor","need83")),
        ("max","anchor","need83"),("min","anchor","need83"))
 
 def evolve(folds,backend=_cpu,*,penalty=0.,seed=SEED,population=POPULATION,generations=GENERATIONS):
+    if not 8<=population<=256 or not 1<=generations<=40:raise ValueError("unbounded search")
     rng=np.random.default_rng(seed)
     pop=list(SEEDS);seen={}
     def refill():
@@ -268,6 +269,12 @@ def prepare(root):
 def run(root,out,backend=_cpu):
     from .verify import independent_simulate
     started=time.monotonic();folds,controls,cache=prepare(root)
+    if backend is not _cpu:
+        for fold in folds[:4]:
+            ref,refq=evaluate(SEEDS,fold,trace=True)
+            actual,q=evaluate(SEEDS,fold,backend,trace=True)
+            np.testing.assert_array_equal(q,refq)
+            np.testing.assert_allclose(actual,ref,rtol=0,atol=1e-8)
     # Search sees only the first four folds. Later folds are scored after freeze.
     winners={};history={};unique={};train={}
     for name,p in (("cost",0.),("service",5000.)):
@@ -276,6 +283,10 @@ def run(root,out,backend=_cpu):
     trees=list(winners.values());results=[]
     for origin,fold,control in zip(DEV+CHECK,folds,controls):
         a,q=evaluate(trees,fold,backend,trace=True)
+        if backend is not _cpu:
+            ref,refq=evaluate(trees,fold,trace=True)
+            np.testing.assert_array_equal(q,refq)
+            np.testing.assert_allclose(a,ref,rtol=0,atol=1e-8)
         for j in range(len(trees)):
             f,d,o=fold
             ref=np.mean([independent_simulate(q[j,:,i],d[:,i],*o[:,i])[3] for i in range(d.shape[1])])
@@ -283,7 +294,7 @@ def run(root,out,backend=_cpu):
         results.append({"origin":origin,"controls":control,"genetic":{k:{"cost":float(v[0]),"fill":float(v[1])} for k,v in zip(winners,a)}})
     report=dict(backend="cpu" if backend is _cpu else "cuda",winners=winners,history=history,
                 unique_candidates=unique,train=train,folds=results,cache=cache,seed=SEED,
-                population=POPULATION,generations=GENERATIONS,seconds=time.monotonic()-started,
+                population=POPULATION,generations=GENERATIONS,cuda_parity=(backend is not _cpu),seconds=time.monotonic()-started,
                 validity="Four development then four previously explored chronological comparison folds; anchor 0 frozen; no reserved holdout/replay scoring. Service is a soft penalty, not a 95% guarantee.")
     out=Path(out);out.mkdir(parents=True,exist_ok=False)
     (out/"report.json").write_text(json.dumps(report,indent=2))
