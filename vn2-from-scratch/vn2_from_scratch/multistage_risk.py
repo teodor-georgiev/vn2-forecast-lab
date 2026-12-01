@@ -5,7 +5,7 @@ order is executed. Beyond the three cached horizons, persistence of the
 third-horizon forecast and rotated residual paths are explicit approximations.
 """
 from __future__ import annotations
-import argparse,itertools,json,time
+import argparse,hashlib,itertools,json,time
 from pathlib import Path
 import numpy as np
 from sklearn.isotonic import IsotonicRegression
@@ -107,10 +107,16 @@ def joint_plan(initial,draw,anchor,depth,weight,mix,penalty):
             orders[k]=chosen
     return np.stack(orders),warm,best
 
-def decide_joint(draw,oh,a0,a1,anchor,depth,weight,mix,penalty):
+def decide_joint(draw,oh,a0,a1,anchor,depth,weight,mix,penalty,*,backend='numpy'):
     initial=np.maximum(0,np.maximum(0,oh[:,None]+a0[:,None]-draw[None,:,:,0])
                        +a1[:,None]-draw[None,:,:,1])
-    q,_,_=joint_plan(initial,draw,anchor,depth,weight,mix,penalty)
+    if backend=="numba":
+        from .joint_fused import fused_joint
+        q,_,_=fused_joint(initial,draw,anchor,depth,weight,mix,penalty)
+    elif backend=="numpy":
+        q,_,_=joint_plan(initial,draw,anchor,depth,weight,mix,penalty)
+    else:
+        raise ValueError("unknown joint backend")
     risk=(draw[None,:,:,2]-initial>q[0,:,None]).mean(axis=1)
     return q[0],risk
 
@@ -124,7 +130,7 @@ def extend_draws(fc,residual,spread):
         out.append(np.concatenate([d,np.stack(more,axis=2)],axis=2))
     return np.stack(out)
 
-def rollout(demand,opening,fc,target,draw,depth,weight,mix,*,joint_penalty=None):
+def rollout(demand,opening,fc,target,draw,depth,weight,mix,*,joint_penalty=None,joint_backend='numpy'):
     oh,a0,a1=[np.array(x,float,copy=True) for x in opening]
     q=[];risks=[];events=[]
     for t in range(8):
@@ -134,7 +140,7 @@ def rollout(demand,opening,fc,target,draw,depth,weight,mix,*,joint_penalty=None)
             if joint_penalty is None:
                 order,risk=decide(draw[t],oh,a0,a1,anchor,min(depth,6-t),weight,mix)
             else:
-                order,risk=decide_joint(draw[t],oh,a0,a1,anchor,min(depth,6-t),weight,mix,joint_penalty)
+                order,risk=decide_joint(draw[t],oh,a0,a1,anchor,min(depth,6-t),weight,mix,joint_penalty,backend=joint_backend)
             q.append(order);risks.append(risk)
         available=oh+a0
         if t>=2:events.append(demand[t]>available)
@@ -166,7 +172,7 @@ def summarize(q,d,opening):
     return {"cost":float(np.mean([r.scored_cost for r in results])),"holding":float(np.mean([r.scored_holding for r in results])),
             "lost":float(np.mean([r.lost_units_scored for r in results])),"fill":float(np.mean([r.fill_rate_scored for r in results]))}
 
-def run(root,out,*,joint_only=False):
+def run(root,out,*,joint_only=False,joint_backend='numpy'):
     started=time.monotonic();out=Path(out);out.mkdir(parents=True,exist_ok=False)
     ds=old.load_dataset()
     if not joint_only:
@@ -201,9 +207,12 @@ def run(root,out,*,joint_only=False):
                 if single:
                     def execute(x):return sr.rollout(x,opening,forecast,target,draw[:,:,:,:3],ALPHA,mix)
                 else:
-                    def execute(x):return rollout(x,opening,forecast,target,draw,depth,weight,mix,joint_penalty=s[-1] if joint else None)
+                    def execute(x):return rollout(x,opening,forecast,target,draw,depth,weight,mix,joint_penalty=s[-1] if joint else None,joint_backend=joint_backend)
             q,risk,event=execute(d)
             result=summarize(q,d,opening)
+            if joint_only:
+                assert np.all(np.isfinite(q)) and np.all(q>=0) and np.all(q==np.rint(q))
+                result['orders_sha256']=hashlib.sha256(np.ascontiguousarray(q,dtype='<i8').tobytes()).hexdigest()
             if verify:
                 assert abs(independent_simulate(q[:,0],d[:,0],*(a[0] for a in opening))[3]-result["cost"])<1e-6
                 for k in range(6):
@@ -254,7 +263,7 @@ def run(root,out,*,joint_only=False):
         paired=[{"anchor":j,"origin":int(o),"spec":s,"metrics":tables[j][i][s][0]}
                 for j in tables for i,o in enumerate(old.TRAIN_ORIGINS) for s in specs]
         report=manifest|{"cache":stats,"elapsed_seconds":time.monotonic()-started,"draws":sr.DRAWS,
-                         "paired":paired,"validity":"Previously explored chronological CV only; no reserved holdout or game scoring. Matched paths, unequal search budgets; shortage penalty is a soft objective, not guaranteed fill."}
+                         "paired":paired,"joint_backend":joint_backend,"validity":"Previously explored chronological CV only; no reserved holdout or game scoring. Matched paths, unequal search budgets; shortage penalty is a soft objective, not guaranteed fill."}
         (out/"report.json").write_text(json.dumps(report,indent=2))
         print("VN2_JOINT_REPORT "+json.dumps({k:v for k,v in report.items() if k!="paired"}),flush=True)
         return report
@@ -282,4 +291,5 @@ if __name__=="__main__":
     p.add_argument("--forecast-cache",required=True)
     p.add_argument("--out-dir",required=True)
     p.add_argument("--joint-only",action="store_true",help="Development folds only; do not score holdout or replay")
-    a=p.parse_args();run(a.forecast_cache,a.out_dir,joint_only=a.joint_only)
+    p.add_argument("--joint-backend",choices=("numpy","numba"),default="numpy")
+    a=p.parse_args();run(a.forecast_cache,a.out_dir,joint_only=a.joint_only,joint_backend=a.joint_backend)
