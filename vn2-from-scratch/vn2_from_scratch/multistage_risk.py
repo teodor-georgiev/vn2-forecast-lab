@@ -5,7 +5,7 @@ order is executed. Beyond the three cached horizons, persistence of the
 third-horizon forecast and rotated residual paths are explicit approximations.
 """
 from __future__ import annotations
-import argparse,itertools,json,time
+import argparse,hashlib,itertools,json,time
 from pathlib import Path
 import numpy as np
 from sklearn.isotonic import IsotonicRegression
@@ -210,6 +210,9 @@ def run(root,out,*,joint_only=False,joint_backend='numpy'):
                     def execute(x):return rollout(x,opening,forecast,target,draw,depth,weight,mix,joint_penalty=s[-1] if joint else None,joint_backend=joint_backend)
             q,risk,event=execute(d)
             result=summarize(q,d,opening)
+            if joint_only:
+                assert np.all(np.isfinite(q)) and np.all(q>=0) and np.all(q==np.rint(q))
+                result['orders_sha256']=hashlib.sha256(np.ascontiguousarray(q,dtype='<i8').tobytes()).hexdigest()
             if verify:
                 assert abs(independent_simulate(q[:,0],d[:,0],*(a[0] for a in opening))[3]-result["cost"])<1e-6
                 for k in range(6):
