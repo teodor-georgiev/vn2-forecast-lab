@@ -98,7 +98,7 @@ def joint_plan(initial,draw,anchor,depth,weight,mix,penalty):
             for v in candidates:
                 trial=np.maximum(0,np.rint(v))
                 if k==0:
-                    trial=np.maximum(0,np.rint((1-mix)*anchor+mix*trial))
+                    trial=np.maximum(0,np.rint((1-mix)*start+mix*trial))
                 orders[k]=trial
                 loss=vector_cost(initial,draw,orders,weight,penalty)
                 use=loss<best-1e-10
