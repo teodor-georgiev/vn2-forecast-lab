@@ -23,6 +23,10 @@ ALPHA=SHORTAGE_COST/(HOLDING_COST+SHORTAGE_COST)
 SPECS=list(itertools.product(("original","weights"),(.6,1.),(2,3),(.5,1.),(.5,1.)))
 CONTROLS=("fixed","global95","adaptive","single_weights","single_original")
 BINS=sr.DRAWS+1
+# Exact matched residual paths and depth/mix controls, with a separate
+# shortage-aversion arm. Search objective only; reporting uses official costs.
+MATCHED=tuple(("weights",.6,d,1.,m) for d,m in itertools.product((2,3),(.5,1.)))
+JOINT_SPECS=tuple(("joint",*v,p) for v,p in itertools.product(MATCHED,(1.,1.5)))
 
 def quantile(need):
     k=int(np.ceil(ALPHA*need.shape[1]))-1
@@ -59,6 +63,57 @@ def decide(draw,oh,a0,a1,anchor,depth,weight,mix):
     risk=(need>chosen[:,None]).mean(axis=1)
     return chosen,risk
 
+def vector_cost(initial,draw,orders,weight,penalty=1.):
+    """Integer open-loop orders shared by all paths; no pathwise foresight."""
+    stock=initial.copy()
+    total=np.zeros_like(stock)
+    for k,q in enumerate(orders):
+        net=stock+q[:,None]-draw[None,:,:,2+k]
+        total+=(weight**k)*(HOLDING_COST*np.maximum(net,0)+penalty*SHORTAGE_COST*np.maximum(-net,0))
+        stock=np.maximum(net,0)
+    return total.mean(axis=1)
+
+def joint_plan(initial,draw,anchor,depth,weight,mix,penalty):
+    """Greedy warm start followed by two bounded integer coordinate sweeps."""
+    stock=initial.copy()
+    orders=[]
+    for k in range(depth):
+        need=draw[None,:,:,2+k]-stock
+        q=np.maximum(0,np.rint(quantile(need)))
+        if k==0:
+            q=np.maximum(0,np.rint((1-mix)*anchor+mix*q))
+        orders.append(q)
+        stock=np.maximum(0,stock+q[:,None]-draw[None,:,:,2+k])
+    best=vector_cost(initial,draw,orders,weight,penalty)
+    warm=best.copy()
+    for _ in range(2):
+        for k in range(depth):
+            start=orders[k].copy()
+            scale=draw[:,:,2+k].mean(axis=0)[None,:]
+            step=np.maximum(1,np.rint(.5*scale))
+            candidates=(np.zeros_like(start),start-step,start+step,start-1,start+1,
+                        np.broadcast_to(np.rint(scale),start.shape),
+                        np.broadcast_to(np.rint(1.5*scale),start.shape))
+            chosen=start.copy()
+            for v in candidates:
+                trial=np.maximum(0,np.rint(v))
+                if k==0:
+                    trial=np.maximum(0,np.rint((1-mix)*anchor+mix*trial))
+                orders[k]=trial
+                loss=vector_cost(initial,draw,orders,weight,penalty)
+                use=loss<best-1e-10
+                chosen=np.where(use,trial,chosen)
+                best=np.where(use,loss,best)
+            orders[k]=chosen
+    return np.stack(orders),warm,best
+
+def decide_joint(draw,oh,a0,a1,anchor,depth,weight,mix,penalty):
+    initial=np.maximum(0,np.maximum(0,oh[:,None]+a0[:,None]-draw[None,:,:,0])
+                       +a1[:,None]-draw[None,:,:,1])
+    q,_,_=joint_plan(initial,draw,anchor,depth,weight,mix,penalty)
+    risk=(draw[None,:,:,2]-initial>q[0,:,None]).mean(axis=1)
+    return q[0],risk
+
 def extend_draws(fc,residual,spread):
     # No t+1 forecast is available at t. Repeat the last known horizon and
     # deterministically rotate residual paths to approximate further horizons.
@@ -69,14 +124,17 @@ def extend_draws(fc,residual,spread):
         out.append(np.concatenate([d,np.stack(more,axis=2)],axis=2))
     return np.stack(out)
 
-def rollout(demand,opening,fc,target,draw,depth,weight,mix):
+def rollout(demand,opening,fc,target,draw,depth,weight,mix,*,joint_penalty=None):
     oh,a0,a1=[np.array(x,float,copy=True) for x in opening]
     q=[];risks=[];events=[]
     for t in range(8):
         if t<6:
             projected=np.maximum(0,np.maximum(0,oh+a0-fc[t,:,0])+a1-fc[t,:,1])
             anchor=np.maximum(0,np.rint(target[t]-projected))
-            order,risk=decide(draw[t],oh,a0,a1,anchor,min(depth,6-t),weight,mix)
+            if joint_penalty is None:
+                order,risk=decide(draw[t],oh,a0,a1,anchor,min(depth,6-t),weight,mix)
+            else:
+                order,risk=decide_joint(draw[t],oh,a0,a1,anchor,min(depth,6-t),weight,mix,joint_penalty)
             q.append(order);risks.append(risk)
         available=oh+a0
         if t>=2:events.append(demand[t]>available)
@@ -108,9 +166,11 @@ def summarize(q,d,opening):
     return {"cost":float(np.mean([r.scored_cost for r in results])),"holding":float(np.mean([r.scored_holding for r in results])),
             "lost":float(np.mean([r.lost_units_scored for r in results])),"fill":float(np.mean([r.fill_rate_scored for r in results]))}
 
-def run(root,out):
+def run(root,out,*,joint_only=False):
     started=time.monotonic();out=Path(out);out.mkdir(parents=True,exist_ok=False)
-    ds=old.load_dataset();_,r=old.run_organizer_benchmark(ds);assert abs(r.scored_cost-4334)<1e-6
+    ds=old.load_dataset()
+    if not joint_only:
+        _,r=old.run_organizer_benchmark(ds);assert abs(r.scored_cost-4334)<1e-6
     y=np.hstack([ds.history,ds.game_sales]);c,woy,_=old.full_panel(ds)
     model=h.Hierarchy(c,woy,ds);cache=base.cache_for("causal-opus",root,model,ds)
     def prepare(o):
@@ -131,7 +191,8 @@ def run(root,out):
                 def execute(x):return sr.rollout(x,opening,fc,tg)
             else:
                 single=isinstance(s,str)
-                mode,spread,depth,weight,mix=(s.split("_")[1],.6,1,1.,.5) if single else s
+                joint=not single and s[0]=="joint"
+                mode,spread,depth,weight,mix=(s.split("_")[1],.6,1,1.,.5) if single else (s[1:6] if joint else s)
                 key=(mode,spread)
                 if key not in paths:
                     forecast,pred=sr.forecast_components(arrays,anchor,mode)
@@ -140,7 +201,7 @@ def run(root,out):
                 if single:
                     def execute(x):return sr.rollout(x,opening,forecast,target,draw[:,:,:,:3],ALPHA,mix)
                 else:
-                    def execute(x):return rollout(x,opening,forecast,target,draw,depth,weight,mix)
+                    def execute(x):return rollout(x,opening,forecast,target,draw,depth,weight,mix,joint_penalty=s[-1] if joint else None)
             q,risk,event=execute(d)
             result=summarize(q,d,opening)
             if verify:
@@ -152,7 +213,7 @@ def run(root,out):
                 assert np.allclose(simulate(q[:,0],d[:,0],*(a[0] for a in opening)).weekly_total[:2],[380.6,533.2])
             row[s]=(result,counts(risk,event) if risk is not None else None)
         return row
-    specs=(*CONTROLS,*SPECS)
+    specs=(*CONTROLS,*MATCHED,*JOINT_SPECS) if joint_only else (*CONTROLS,*SPECS)
     folds=[prepare(o) for o in old.TRAIN_ORIGINS]
     tables={j:[] for j in range(len(FROZEN_ANCHORS))}
     for i,p in enumerate(folds):
@@ -162,7 +223,12 @@ def run(root,out):
     assert abs(mean(tables[0],"fixed")-4409.8291169056065)<1e-6
     assert abs(mean(tables[0],"single_weights")-4385.560367657799)<1e-6
     groups={k:(k,) for k in CONTROLS}
-    groups.update({f"multi_{mode}":tuple(s for s in SPECS if s[0]==mode) for mode in ("original","weights")})
+    if joint_only:
+        groups.update({"matched_multi":MATCHED,
+                       "joint_cost":tuple(s for s in JOINT_SPECS if s[-1]==1.),
+                       "joint_risk":tuple(s for s in JOINT_SPECS if s[-1]==1.5)})
+    else:
+        groups.update({f"multi_{mode}":tuple(s for s in SPECS if s[0]==mode) for mode in ("original","weights")})
     forward={};raw=np.linspace(0,1,BINS)
     for name,options in groups.items():
         rows=[]
@@ -170,7 +236,7 @@ def run(root,out):
             past=tables[j][:i]
             s=min(options,key=lambda x:mean(past,x))
             result,cnt=tables[j][i][s]
-            row={"spec":s,"cost":result["cost"]}
+            row={"spec":s,"cost":result["cost"],"fill":result["fill"],"holding":result["holding"],"lost":result["lost"]}
             if cnt is not None:
                 cal=fit_calibration([r[s][1] for r in past])
                 row.update(raw=metrics(cnt,raw),calibrated=metrics(cnt,cal))
@@ -182,6 +248,16 @@ def run(root,out):
     manifest={"selected_family":selected_family,"forward":forward,"selected":frozen,"candidate_count":len(specs),
               "cv_evaluations":len(folds)*len(tables)*len(specs),"calibration_maps":{k:v.tolist() for k,v in maps.items()}}
     (out/"frozen.json").write_text(json.dumps(manifest,indent=2))
+    if joint_only:
+        stats=cache.summary()
+        assert stats["hits"]==8 and stats["misses"]==0 and stats["required"]
+        paired=[{"anchor":j,"origin":int(o),"spec":s,"metrics":tables[j][i][s][0]}
+                for j in tables for i,o in enumerate(old.TRAIN_ORIGINS) for s in specs]
+        report=manifest|{"cache":stats,"elapsed_seconds":time.monotonic()-started,"draws":sr.DRAWS,
+                         "paired":paired,"validity":"Previously explored chronological CV only; no reserved holdout or game scoring. Matched paths, unequal search budgets; shortage penalty is a soft objective, not guaranteed fill."}
+        (out/"report.json").write_text(json.dumps(report,indent=2))
+        print("VN2_JOINT_REPORT "+json.dumps({k:v for k,v in report.items() if k!="paired"}),flush=True)
+        return report
     chosen=tuple(dict.fromkeys(frozen.values()))
     hold=[fold(prepare(o),0,chosen) for o in old.HOLDOUT]
     replay=fold(prepare(157),0,chosen,True)
@@ -205,4 +281,5 @@ if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--forecast-cache",required=True)
     p.add_argument("--out-dir",required=True)
-    a=p.parse_args();run(a.forecast_cache,a.out_dir)
+    p.add_argument("--joint-only",action="store_true",help="Development folds only; do not score holdout or replay")
+    a=p.parse_args();run(a.forecast_cache,a.out_dir,joint_only=a.joint_only)
