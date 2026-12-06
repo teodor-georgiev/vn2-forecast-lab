@@ -17,6 +17,7 @@ from .batch_policy import scenario_arrays
 from .weekly_inventory import orders_for
 from .simulator import simulate
 from .verify import independent_simulate
+from .sku_policy import segments as sku_segments
 
 MODES=("original","bias","weights","bias_weights")
 # 72 bounded policies; alpha=5/6 minimizes single-week official expected cost.
@@ -24,6 +25,22 @@ SPECS=[(m,s,a,mix) for m,s,a,mix in itertools.product(MODES,(.6,1.,1.4),(.55,.7,
 CONTROLS=("fixed","global95","adaptive")
 # Complete paths plus eight pooled draws, with sparse SKU fallback.
 DRAWS=32
+SEGMENT_ALPHA_LEVELS=(.75,.8,5/6,.9)
+
+def segment_specs(n_groups, count=24):
+    """Small deterministic SKU-segment critical-fractile experiment."""
+    baseline=tuple(float(5/6) for _ in range(n_groups))
+    rows=[baseline]
+    seen={baseline}
+    for g in range(n_groups):
+        for alpha in (.75,.9):
+            v=list(baseline);v[g]=float(alpha);v=tuple(v)
+            if v not in seen: rows.append(v);seen.add(v)
+    rng=np.random.default_rng(20261206)
+    while len(rows)<count:
+        v=tuple(float(x) for x in rng.choice(SEGMENT_ALPHA_LEVELS,size=n_groups))
+        if v not in seen: rows.append(v);seen.add(v)
+    return [("segment",v,.6,.5) for v in rows]
 
 def forecast_components(arrays,anchor,mode):
     _,family,share,seasonal,*_=anchor
@@ -82,8 +99,17 @@ def decide(draw,oh,a0,a1,alpha,anchor,mix):
     need=draw[None,:,:,2]-end2
     # Under absolute piecewise-linear holding/shortage loss this empirical
     # quantile is the integer order minimizing the corresponding asymmetric cost.
-    k=int(np.ceil(alpha*draw.shape[0]))-1
-    optimal=np.maximum(0,np.partition(need,k,axis=1)[:,k])
+    alpha=np.asarray(alpha,float)
+    if alpha.ndim==0:
+        k=int(np.clip(np.ceil(float(alpha)*draw.shape[0])-1,0,draw.shape[0]-1))
+        optimal=np.maximum(0,np.partition(need,k,axis=1)[:,k])
+    else:
+        if alpha.shape!=(draw.shape[1],) or not np.isfinite(alpha).all() or np.any((alpha<=0)|(alpha>=1)):
+            raise ValueError("SKU alpha must be a finite vector in (0,1)")
+        k=np.clip(np.ceil(alpha*draw.shape[0]).astype(int)-1,0,draw.shape[0]-1)
+        ordered=np.sort(need,axis=1)
+        ix=np.broadcast_to(k[None,None,:],(need.shape[0],1,need.shape[2]))
+        optimal=np.maximum(0,np.take_along_axis(ordered,ix,axis=1)[:,0,:])
     q=np.maximum(0,np.rint((1-mix)*anchor+mix*optimal))
     risk=(need>q[:,None]).mean(axis=1)
     return q,risk
@@ -129,6 +155,8 @@ def run(root,out):
     ds=old.load_dataset();_,r=old.run_organizer_benchmark(ds);assert abs(r.scored_cost-4334)<1e-6
     y=np.hstack([ds.history,ds.game_sales]);c,woy,_=old.full_panel(ds)
     model=h.Hierarchy(c,woy,ds);cache=base.cache_for("causal-opus",root,model,ds)
+    segment_ids=sku_segments(model)
+    segment_candidates=segment_specs(int(segment_ids.max())+1)
     def prepare(o):
         arrays=base.load_fold("causal-opus",cache,model,ds,o)
         p=base.FoldPolicy("causal-opus",arrays,model,o)
@@ -146,7 +174,12 @@ def run(root,out):
             if isinstance(spec,str):
                 t=adjust(target,*f,controls[spec]);forecast=fc;draw=None;alpha=5/6;mix=1.
             else:
-                mode,spread,alpha,mix=spec
+                if spec[0]=="segment":
+                    _,alpha_by_segment,spread,mix=spec
+                    mode="weights"
+                    alpha=np.asarray(alpha_by_segment,float)[segment_ids]
+                else:
+                    mode,spread,alpha,mix=spec
                 key=(mode,spread)
                 if key not in paths:
                     forecast,pred=forecast_components(arrays,anchor,mode)
@@ -163,12 +196,13 @@ def run(root,out):
                 assert np.allclose(simulate(q[:,0],d[:,0],*(a[0] for a in opening)).weekly_total[:2],[380.6,533.2])
             row[spec]=result
         return row
-    specs=(*CONTROLS,*SPECS)
+    specs=(*CONTROLS,*SPECS,*segment_candidates)
     folds=[prepare(o) for o in old.TRAIN_ORIGINS]
     tables={j:[fold(p,j,specs) for p in folds] for j in range(len(FROZEN_ANCHORS))}
     def mean(rows,s):return float(np.mean([r[s]["cost"] for r in rows]))
     assert abs(mean(tables[0],"fixed")-4409.8291169056065)<1e-6
     groups={k:tuple(s for s in SPECS if s[0]==k) for k in MODES}
+    groups["segment_alpha"]=tuple(segment_candidates)
     groups.update({k:(k,) for k in CONTROLS})
     forward={}
     for name,options in groups.items():
@@ -179,7 +213,7 @@ def run(root,out):
         forward[name]={"mean":float(np.mean([r["cost"] for r in rows])),"folds":rows}
     selected_family=min(groups,key=lambda k:forward[k]["mean"])
     frozen={name:min(options,key=lambda s:mean(tables[0],s)) for name,options in groups.items()}
-    manifest={"selected_family":selected_family,"forward":forward,"selected":frozen,"candidate_count":len(specs),"cv_evaluations":len(folds)*len(tables)*len(specs)}
+    manifest={"selected_family":selected_family,"forward":forward,"selected":frozen,"candidate_count":len(specs),"cv_evaluations":len(folds)*len(tables)*len(specs),"segment_group_count":int(segment_ids.max())+1,"segment_alpha_candidates":len(segment_candidates)}
     (out/"frozen.json").write_text(json.dumps(manifest,indent=2))
     chosen=tuple(dict.fromkeys(frozen.values()))
     hold=[fold(prepare(o),0,chosen,True) for o in old.HOLDOUT]
