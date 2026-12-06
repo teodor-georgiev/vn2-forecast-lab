@@ -68,7 +68,7 @@ def vector_cost(initial,draw,orders,weight,penalty=1.):
     """Integer open-loop orders shared by all paths; no pathwise foresight."""
     stock=np.asarray(initial,float)
     if stock.ndim==2:
-        stock=stock[:,None,:]
+        stock=np.broadcast_to(stock[:,None,:],(stock.shape[0],draw.shape[0],stock.shape[1])).copy()
     if stock.ndim!=3 or stock.shape[1:]!=draw.shape[:2]:
         raise ValueError("initial inventory must align with scenario and SKU axes")
     total=np.zeros_like(stock)
