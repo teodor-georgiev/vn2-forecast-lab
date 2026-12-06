@@ -26,7 +26,8 @@ BINS=sr.DRAWS+1
 # Exact matched residual paths and depth/mix controls, with a separate
 # shortage-aversion arm. Search objective only; reporting uses official costs.
 MATCHED=tuple(("weights",.6,d,1.,m) for d,m in itertools.product((2,3),(.5,1.)))
-JOINT_SPECS=tuple(("joint",*v,p) for v,p in itertools.product(MATCHED,(1.,1.5)))
+LONG_HORIZON=tuple(("weights",.6,6,1.,m) for m in (.5,1.))
+JOINT_SPECS=tuple(("joint",*v,p) for v,p in itertools.product((*MATCHED,*LONG_HORIZON),(1.,1.5)))
 
 def quantile(need):
     k=int(np.ceil(ALPHA*need.shape[1]))-1
@@ -74,7 +75,7 @@ def vector_cost(initial,draw,orders,weight,penalty=1.):
     return total.mean(axis=1)
 
 def joint_plan(initial,draw,anchor,depth,weight,mix,penalty):
-    """Greedy warm start followed by two bounded integer coordinate sweeps."""
+    """Greedy warm start followed by three bounded integer coordinate sweeps."""
     stock=initial.copy()
     orders=[]
     for k in range(depth):
@@ -86,14 +87,16 @@ def joint_plan(initial,draw,anchor,depth,weight,mix,penalty):
         stock=np.maximum(0,stock+q[:,None]-draw[None,:,:,2+k])
     best=vector_cost(initial,draw,orders,weight,penalty)
     warm=best.copy()
-    for _ in range(2):
+    for _ in range(3):
         for k in range(depth):
             start=orders[k].copy()
             scale=draw[:,:,2+k].mean(axis=0)[None,:]
             step=np.maximum(1,np.rint(.5*scale))
-            candidates=(np.zeros_like(start),start-step,start+step,start-1,start+1,
+            candidates=(np.zeros_like(start),start-step,start+step,start-2,start-1,start+1,start+2,
+                        np.broadcast_to(np.rint(.75*scale),start.shape),
                         np.broadcast_to(np.rint(scale),start.shape),
-                        np.broadcast_to(np.rint(1.5*scale),start.shape))
+                        np.broadcast_to(np.rint(1.5*scale),start.shape),
+                        np.broadcast_to(np.rint(2.*scale),start.shape))
             chosen=start.copy()
             for v in candidates:
                 trial=np.maximum(0,np.rint(v))
@@ -126,7 +129,7 @@ def extend_draws(fc,residual,spread):
     out=[]
     for f in fc:
         d=sr.sample_paths(f,residual,spread)
-        more=[np.maximum(0,np.rint(f[None,:,2]+spread*np.roll(residual[:,:,2],shift,axis=0))) for shift in (7,13)]
+        more=[np.maximum(0,np.rint(f[None,:,2]+spread*np.roll(residual[:,:,2],shift,axis=0))) for shift in (7,13,19,25,31)]
         out.append(np.concatenate([d,np.stack(more,axis=2)],axis=2))
     return np.stack(out)
 
