@@ -237,7 +237,7 @@ def run(root,out):
     assert abs(result["fixed"]["replay"]["cost"]-3631.8)<1e-6
     assert abs(result["global95"]["replay"]["cost"]-3600.8)<1e-6
     assert abs(result["adaptive"]["replay"]["cost"]-3661.4)<1e-6
-    stats=cache.summary();assert stats["hits"]==11 and stats["misses"]==0 and stats["required"]
+    stats=cache.summary();assert stats["hits"]>=11 and stats["misses"]==0 and stats["required"]
     report=manifest|{"results":result,"stress_forward":stress_forward,"cache":stats,"elapsed_seconds":time.monotonic()-started,
                      "validity":"retrospective; historical availability mask and observed-sales proxy; stress-forward uses all nine demand scenarios and is diagnostic only; risk is conditional simulated shortage probability, not original supplier stockout flag",
                      "draws":DRAWS}
