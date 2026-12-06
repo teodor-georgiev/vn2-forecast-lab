@@ -157,12 +157,12 @@ def run(root,out):
     model=h.Hierarchy(c,woy,ds);cache=base.cache_for("causal-opus",root,model,ds)
     segment_ids=sku_segments(model)
     segment_candidates=segment_specs(int(segment_ids.max())+1)
-    def prepare(o):
+    def prepare(o,stress=False):
         arrays=base.load_fold("causal-opus",cache,model,ds,o)
         p=base.FoldPolicy("causal-opus",arrays,model,o)
         d,opening=scenario_arrays(list(h.scenarios(y,c,o))) if o!=157 else (ds.game_sales.T[:,None,:],tuple(a[None] for a in (ds.on_hand0,ds.pipe_w1,ds.pipe_w2)))
         # Nominal scenarios only for primary objective; identical to previous benchmark.
-        if o!=157: d=d[:,::3];opening=tuple(a[::3] for a in opening)
+        if o!=157 and not stress: d=d[:,::3];opening=tuple(a[::3] for a in opening)
         return arrays,p,d,opening,flags(c,o)
     def fold(p,anchor_idx,specs,detail=False):
         arrays,policy,d,opening,f=p
@@ -213,6 +213,21 @@ def run(root,out):
         forward[name]={"mean":float(np.mean([r["cost"] for r in rows])),"folds":rows}
     selected_family=min(groups,key=lambda k:forward[k]["mean"])
     frozen={name:min(options,key=lambda s:mean(tables[0],s)) for name,options in groups.items()}
+    # Evaluate the prequentially selected inventory policies on all nine demand
+    # scenarios as a stress diagnostic; these scores do not affect selection.
+    stress_forward={}
+    for name in ("weights","segment_alpha"):
+        rows=[]
+        options=groups[name]
+        for i,j in zip(range(3,8),FROZEN_FORWARD):
+            chosen=min(options,key=lambda s:mean(tables[j][:i],s))
+            p=prepare(old.TRAIN_ORIGINS[i],stress=True)
+            rows.append(fold(p,j,(chosen,))[chosen])
+        stress_forward[name]={"mean_cost":float(np.mean([x["cost"] for x in rows])),
+                              "mean_fill":float(np.mean([x["fill"] for x in rows])),
+                              "mean_holding":float(np.mean([x["holding"] for x in rows])),
+                              "mean_lost":float(np.mean([x["lost"] for x in rows])),
+                              "folds":rows}
     manifest={"selected_family":selected_family,"forward":forward,"selected":frozen,"candidate_count":len(specs),"cv_evaluations":len(folds)*len(tables)*len(specs),"segment_group_count":int(segment_ids.max())+1,"segment_alpha_candidates":len(segment_candidates)}
     (out/"frozen.json").write_text(json.dumps(manifest,indent=2))
     chosen=tuple(dict.fromkeys(frozen.values()))
@@ -223,8 +238,8 @@ def run(root,out):
     assert abs(result["global95"]["replay"]["cost"]-3600.8)<1e-6
     assert abs(result["adaptive"]["replay"]["cost"]-3661.4)<1e-6
     stats=cache.summary();assert stats["hits"]==11 and stats["misses"]==0 and stats["required"]
-    report=manifest|{"results":result,"cache":stats,"elapsed_seconds":time.monotonic()-started,
-                     "validity":"retrospective; historical availability mask and observed-sales proxy; risk is conditional simulated shortage probability, not original supplier stockout flag",
+    report=manifest|{"results":result,"stress_forward":stress_forward,"cache":stats,"elapsed_seconds":time.monotonic()-started,
+                     "validity":"retrospective; historical availability mask and observed-sales proxy; stress-forward uses all nine demand scenarios and is diagnostic only; risk is conditional simulated shortage probability, not original supplier stockout flag",
                      "draws":DRAWS}
     (out/"report.json").write_text(json.dumps(report,indent=2))
     print("VN2_STOCKOUT_RISK_REPORT "+json.dumps(report),flush=True)
