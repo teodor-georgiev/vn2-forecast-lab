@@ -24,7 +24,7 @@ MODES=("original","bias","weights","bias_weights")
 SPECS=[(m,s,a,mix) for m,s,a,mix in itertools.product(MODES,(.6,1.,1.4),(.55,.7,5/6),(.5,1.))]
 CONTROLS=("fixed","global95","adaptive")
 # Complete paths plus eight pooled draws, with sparse SKU fallback.
-DRAWS=32
+DRAWS=128
 SEGMENT_ALPHA_LEVELS=(.75,.8,5/6,.9)
 
 def segment_specs(n_groups, count=24):
