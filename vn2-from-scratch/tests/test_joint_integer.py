@@ -7,10 +7,10 @@ from vn2_from_scratch.verify import independent_simulate
 
 def test_joint_integer_improves_warm_start_and_is_deterministic():
     rng=np.random.default_rng(20261201)
-    draw=rng.poisson(4,(32,5,5)).astype(float)
+    draw=rng.poisson(4,(32,5,8)).astype(float)
     initial=rng.integers(0,8,(3,32,5)).astype(float)
     anchor=np.full((3,5),4.)
-    for depth in (1,2,3):
+    for depth in (1,2,3,6):
         for mix in (.5,1.):
             for penalty in (1.,1.5):
                 q,warm,best=joint_plan(initial,draw,anchor,depth,1.,mix,penalty)
@@ -53,4 +53,4 @@ def test_joint_rollout_causality_and_simulator_parity():
         actual=simulate(q[:,i],demand[:,i],*a)
         independent=independent_simulate(q[:,i],demand[:,i],*a)
         np.testing.assert_allclose(actual.scored_cost,independent[3])
-    assert len(MATCHED)==4 and len(JOINT_SPECS)==8
+    assert len(MATCHED)==4 and len(JOINT_SPECS)==12
