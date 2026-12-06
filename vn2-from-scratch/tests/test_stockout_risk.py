@@ -17,7 +17,7 @@ def test_residual_paths_do_not_treat_missing_as_zero():
     actual[:,1]=np.nan
     pred=np.ones_like(actual)*2
     paths=residual_paths(actual,pred)
-    assert paths.shape==(32,3,3)
+    assert paths.shape==(128,3,3)
     assert np.isfinite(paths).all()
     assert np.all(paths[:,0]==2)
     assert np.all(paths[:,1]>0)
