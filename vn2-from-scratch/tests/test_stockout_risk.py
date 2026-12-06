@@ -46,3 +46,20 @@ def test_component_weights_and_bias():
     assert np.all(b>a)
     assert np.all(c>a)
     assert len(SPECS)==72
+
+
+def test_sku_specific_critical_fractiles_choose_different_orders():
+    draw=np.zeros((4,2,3))
+    draw[:,0,2]=[0,1,2,3]
+    draw[:,1,2]=[0,2,4,6]
+    zero=np.zeros((1,2))
+    q,risk=decide(draw,zero,zero,zero,np.array([.5,.75]),zero,1.)
+    np.testing.assert_array_equal(q,np.array([[1.,4.]]))
+    assert risk.shape==(1,2)
+
+
+def test_segment_alpha_candidate_bank_is_deterministic():
+    from vn2_from_scratch.stockout_risk import segment_specs
+    a=segment_specs(8);b=segment_specs(8)
+    assert a==b and len(a)==24 and len({x[1] for x in a})==24
+    assert all(len(x[1])==8 and all(v in (.75,.8,5/6,.9) for v in x[1]) for x in a)
